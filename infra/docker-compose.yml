@@ -1,0 +1,83 @@
+services:
+  # ----------------------------------------------------------
+  #  BASE DE DATOS — PostgreSQL
+  #  NOTA SRE: el puerto 5432 se publica SOLO en local (127.0.0.1)
+  #  para debug. En OCI se elimina el bloque "ports" y la BD queda
+  #  accesible únicamente dentro de la red interna de Docker.
+  # ----------------------------------------------------------
+  db:
+    image: postgres:16-alpine
+    container_name: mundial_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mundial}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mundial_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-mundial}
+    ports:
+      - "127.0.0.1:5432:5432"      # <-- solo loopback local
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mundial}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - mundial_net
+
+  # ----------------------------------------------------------
+  #  MOTOR DE DATOS — Python (pipeline diario)
+  #  Corre el pipeline y termina; ideal para un cron externo.
+  # ----------------------------------------------------------
+  data-engine:
+    build: ./data-engine
+    container_name: mundial_engine
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: ${POSTGRES_USER:-mundial}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-mundial_secret}
+      DB_NAME: ${POSTGRES_DB:-mundial}
+      API_FOOTBALL_KEY: ${API_FOOTBALL_KEY}
+      WORLDCUP_SEASON: ${WORLDCUP_SEASON:-2026}
+    networks:
+      - mundial_net
+    # Por defecto no corre en loop; se dispara manualmente o por cron:
+    #   docker compose run --rm data-engine python scripts/pipeline_diario.py
+    command: ["python", "scripts/pipeline_diario.py"]
+
+  # ----------------------------------------------------------
+  #  BACKEND — Spring Boot + Spring AI
+  # ----------------------------------------------------------
+  backend:
+    build: ./spring-ai-backend
+    container_name: mundial_backend
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-mundial}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-mundial}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-mundial_secret}
+      # Conmutador de LLM: 'ollama' (local) | 'gemini' | 'claude'
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ports:
+      - "8080:8080"                # único puerto expuesto en producción
+    networks:
+      - mundial_net
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  pgdata:
+
+networks:
+  mundial_net:
+    driver: bridge

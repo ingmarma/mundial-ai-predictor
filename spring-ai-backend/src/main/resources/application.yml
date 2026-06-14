@@ -1,0 +1,89 @@
+spring:
+  application:
+    name: mundial-ai-predictor
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/mundial}
+    username: ${SPRING_DATASOURCE_USERNAME:mundial}
+    password: ${SPRING_DATASOURCE_PASSWORD:mundial_secret}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      # 'validate' en producción: el esquema lo crea init.sql, no Hibernate.
+      ddl-auto: none
+    properties:
+      hibernate:
+        format_sql: true
+    open-in-view: false
+
+  # ----------------------------------------------------------------
+  #  CONMUTADOR DE PROVEEDOR LLM
+  #  El perfil activo se elige con la variable de entorno LLM_PROVIDER.
+  #  Spring carga solo el bloque del proveedor correspondiente.
+  # ----------------------------------------------------------------
+  profiles:
+    active: ${LLM_PROVIDER:ollama}
+
+server:
+  port: 8080
+
+# Health checks para OCI / Docker
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+---
+# ===== PERFIL: OLLAMA (desarrollo local) =====
+spring:
+  config:
+    activate:
+      on-profile: ollama
+  ai:
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      chat:
+        options:
+          model: ${OLLAMA_MODEL:llama3}
+          temperature: 0.7
+    anthropic:
+      api-key: ${ANTHROPIC_API_KEY:dummy-no-usado-en-ollama}
+
+---
+# ===== PERFIL: CLAUDE (producción) =====
+spring:
+  config:
+    activate:
+      on-profile: claude
+  ai:
+    anthropic:
+      api-key: ${ANTHROPIC_API_KEY}
+      chat:
+        options:
+          model: ${ANTHROPIC_MODEL:claude-sonnet-4-6}
+          temperature: 0.7
+          max-tokens: 500
+
+---
+# ===== PERFIL: GEMINI (producción alternativa) =====
+# Nota: requiere añadir el starter spring-ai-starter-model-vertex-ai-gemini
+# o spring-ai-starter-model-google-genai al pom.xml según el acceso disponible.
+spring:
+  config:
+    activate:
+      on-profile: gemini
+  ai:
+    vertex:
+      ai:
+        gemini:
+          project-id: ${GCP_PROJECT_ID:}
+          location: ${GCP_LOCATION:us-central1}
+          chat:
+            options:
+              model: ${GEMINI_MODEL:gemini-1.5-flash}
+              temperature: 0.7

@@ -1,0 +1,27 @@
+# Secretos
+.env
+
+# Python
+__pycache__/
+*.pyc
+data-engine/data/cache/
+*.egg-info/
+.venv/
+venv/
+
+# Java / Maven
+target/
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
