@@ -5,17 +5,17 @@ Capa de acceso a datos para el motor Python.
 Usa psycopg (v3) con upserts idempotentes — el pipeline puede correr
 muchas veces al día sin duplicar nada.
 """
-
+ 
 from __future__ import annotations
-
+ 
 import os
 from contextlib import contextmanager
 from typing import Optional
-
+ 
 import psycopg
 from psycopg.rows import dict_row
-
-
+ 
+ 
 def _dsn() -> str:
     return (
         f"host={os.getenv('DB_HOST', 'localhost')} "
@@ -24,8 +24,8 @@ def _dsn() -> str:
         f"user={os.getenv('DB_USER', 'mundial')} "
         f"password={os.getenv('DB_PASSWORD', 'mundial_secret')}"
     )
-
-
+ 
+ 
 @contextmanager
 def conexion():
     """Context manager que entrega una conexión con commit/rollback automático."""
@@ -38,8 +38,8 @@ def conexion():
         raise
     finally:
         conn.close()
-
-
+ 
+ 
 # ------------------------------------------------------------------
 #  EQUIPOS
 # ------------------------------------------------------------------
@@ -71,30 +71,30 @@ def upsert_equipo(
          codigo_fifa, confederacion, logo_url),
     ).fetchone()
     return row["id"]
-
-
+ 
+ 
 def get_elo(conn, equipo_id: int) -> float:
     row = conn.execute(
         "SELECT elo_actual FROM equipos WHERE id = %s", (equipo_id,)
     ).fetchone()
     return float(row["elo_actual"])
-
-
+ 
+ 
 def set_elo(conn, equipo_id: int, nuevo_elo: float) -> None:
     conn.execute(
         "UPDATE equipos SET elo_actual = %s, actualizado_en = now() WHERE id = %s",
         (nuevo_elo, equipo_id),
     )
-
-
+ 
+ 
 def registrar_historial_elo(conn, equipo_id, partido_id, antes, despues) -> None:
     conn.execute(
         """INSERT INTO historial_elo (equipo_id, partido_id, elo_antes, elo_despues, delta)
            VALUES (%s, %s, %s, %s, %s)""",
         (equipo_id, partido_id, antes, despues, despues - antes),
     )
-
-
+ 
+ 
 # ------------------------------------------------------------------
 #  PARTIDOS
 # ------------------------------------------------------------------
@@ -128,8 +128,35 @@ def upsert_partido(
          estado, goles_local, goles_visitante, resultado_real),
     ).fetchone()
     return row["id"]
-
-
+ 
+ 
+def guardar_goles(conn, partido_id, equipo_local_id, equipo_visitante_id,
+                  scorers_home, scorers_away) -> int:
+    """Inserta los goles de un partido. Idempotente: el UNIQUE de la tabla
+    evita duplicar el mismo gol al re-correr el pipeline.
+ 
+    scorers_home / scorers_away: listas de dicts {jugador, minuto, en_contra}.
+    Un autogol se atribuye al equipo que lo metió en su propia portería; en la
+    fuente ya viene listado bajo el equipo que se beneficia del gol, con la marca
+    en_contra=True, de modo que NO cuente para la tabla de goleadores.
+    """
+    n = 0
+    for equipo_id, lista in ((equipo_local_id, scorers_home),
+                             (equipo_visitante_id, scorers_away)):
+        for g in lista:
+            conn.execute(
+                """
+                INSERT INTO goles (partido_id, equipo_id, jugador, minuto, en_contra)
+                VALUES (%s,%s,%s,%s,%s)
+                ON CONFLICT (partido_id, equipo_id, jugador, minuto) DO NOTHING
+                """,
+                (partido_id, equipo_id, g["jugador"], g.get("minuto", ""),
+                 g.get("en_contra", False)),
+            )
+            n += 1
+    return n
+ 
+ 
 def partidos_pendientes_de_predecir(conn):
     """Partidos PROGRAMADOS que aún no tienen predicción."""
     return conn.execute(
@@ -145,8 +172,8 @@ def partidos_pendientes_de_predecir(conn):
         ORDER BY p.fecha
         """
     ).fetchall()
-
-
+ 
+ 
 def partidos_finalizados_sin_procesar(conn):
     """Partidos FINALIZADOS cuyo Elo todavía no se actualizó.
     Se detecta por ausencia de fila en historial_elo para ese partido.
@@ -166,8 +193,8 @@ def partidos_finalizados_sin_procesar(conn):
         ORDER BY p.fecha
         """
     ).fetchall()
-
-
+ 
+ 
 # ------------------------------------------------------------------
 #  PREDICCIONES
 # ------------------------------------------------------------------
@@ -185,8 +212,8 @@ def guardar_prediccion(conn, partido_id, pred, elo_local, elo_visitante) -> None
          pred.xg_local, pred.xg_visitante, pred.marcador_probable,
          elo_local, elo_visitante, pred.resultado_predicho),
     )
-
-
+ 
+ 
 def evaluar_prediccion(conn, pred_id, acierto_1x2, acierto_marcador, brier) -> None:
     conn.execute(
         """UPDATE predicciones

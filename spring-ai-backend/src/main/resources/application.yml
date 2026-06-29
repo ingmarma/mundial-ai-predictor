@@ -1,22 +1,22 @@
 spring:
   application:
     name: mundial-ai-predictor
-
+ 
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/mundial}
     username: ${SPRING_DATASOURCE_USERNAME:mundial}
     password: ${SPRING_DATASOURCE_PASSWORD:mundial_secret}
     driver-class-name: org.postgresql.Driver
-
+ 
   jpa:
     hibernate:
-      # 'validate' en producción: el esquema lo crea init.sql, no Hibernate.
+      # El esquema lo crea init.sql, no Hibernate.
       ddl-auto: none
     properties:
       hibernate:
         format_sql: true
     open-in-view: false
-
+ 
   # ----------------------------------------------------------------
   #  CONMUTADOR DE PROVEEDOR LLM
   #  El perfil activo se elige con la variable de entorno LLM_PROVIDER.
@@ -24,10 +24,10 @@ spring:
   # ----------------------------------------------------------------
   profiles:
     active: ${LLM_PROVIDER:ollama}
-
+ 
 server:
   port: 8080
-
+ 
 # Health checks para OCI / Docker
 management:
   endpoints:
@@ -37,7 +37,7 @@ management:
   endpoint:
     health:
       show-details: always
-
+ 
 ---
 # ===== PERFIL: OLLAMA (desarrollo local) =====
 spring:
@@ -45,15 +45,19 @@ spring:
     activate:
       on-profile: ollama
   ai:
+    # Sin reintentos: el servicio ya tiene su propio timeout + degradación.
+    # Evita que un reintento de Spring AI duplique el tiempo de espera.
+    retry:
+      max-attempts: 1
     ollama:
       base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
       chat:
         options:
-          model: ${OLLAMA_MODEL:llama3}
+          model: "${OLLAMA_MODEL:llama3.2:1b}"
           temperature: 0.7
     anthropic:
       api-key: ${ANTHROPIC_API_KEY:dummy-no-usado-en-ollama}
-
+ 
 ---
 # ===== PERFIL: CLAUDE (producción) =====
 spring:
@@ -61,6 +65,8 @@ spring:
     activate:
       on-profile: claude
   ai:
+    retry:
+      max-attempts: 1
     anthropic:
       api-key: ${ANTHROPIC_API_KEY}
       chat:
@@ -68,7 +74,7 @@ spring:
           model: ${ANTHROPIC_MODEL:claude-sonnet-4-6}
           temperature: 0.7
           max-tokens: 500
-
+ 
 ---
 # ===== PERFIL: GEMINI (producción alternativa) =====
 # Nota: requiere añadir el starter spring-ai-starter-model-vertex-ai-gemini
@@ -78,6 +84,8 @@ spring:
     activate:
       on-profile: gemini
   ai:
+    retry:
+      max-attempts: 1
     vertex:
       ai:
         gemini:

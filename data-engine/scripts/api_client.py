@@ -18,6 +18,7 @@ sistema (pipeline, backend, dashboard) no necesita ningún cambio.
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -191,6 +192,41 @@ def _elo(nombre: str) -> int:
     return ELO_INICIAL.get(nombre.strip(), ELO_POR_DEFECTO)
 
 
+def _parse_scorers(raw: Any) -> List[Dict[str, Any]]:
+    """Extrae los goleadores de la cadena 'scorers' de la fuente.
+
+    Formato de la fuente (string, no array JSON):
+        {"J. Quiñones 9'","R. Jiménez 67'"}
+        {"D. Bobadilla 7'(OG)","F. Balogun 31'"}   <- (OG) = autogol
+    Devuelve lista de dicts: {jugador, minuto, en_contra}.
+    Un penal (p) cuenta como gol normal (no se distingue, por decisión de diseño).
+
+    IMPORTANTE: la fuente a veces usa comillas tipográficas (curvas) en lugar de
+    rectas. Se normalizan ANTES de parsear, o el partido entero se perdería.
+    """
+    if not raw or raw == "null" or not isinstance(raw, str):
+        return []
+    # Normalizar comillas curvas -> rectas (bug real de la fuente: algunos
+    # partidos vienen con " " y ' ' en vez de " y ', y el regex no los captura).
+    raw = (raw.replace("\u201c", '"').replace("\u201d", '"')
+              .replace("\u2018", "'").replace("\u2019", "'"))
+    contenido = raw.strip().strip("{}")
+    items = re.findall(r'"([^"]+)"', contenido)
+    goles = []
+    for it in items:
+        en_contra = "(og)" in it.lower()
+        # quitar marcas (OG)/(p) para limpiar el texto
+        limpio = re.sub(r"\((?:OG|og|p|P)\)", "", it).strip()
+        # extraer minuto al final: "67'", "90'+5'", "90+4'", "45'+5'"
+        mm = re.search(r"(\d+'?(?:\+\d+'?)?)\s*$", limpio)
+        minuto = mm.group(1) if mm else ""
+        jugador = re.sub(r"\s*\d+'?(?:\+\d+'?)?\s*$", "", limpio).strip()
+        if jugador:
+            goles.append({"jugador": jugador, "minuto": minuto,
+                          "en_contra": en_contra})
+    return goles
+
+
 def _normalizar(m: Dict[str, Any]) -> Dict[str, Any]:
     estado = _estado(m)
     if estado == "FT":
@@ -220,6 +256,13 @@ def _normalizar(m: Dict[str, Any]) -> Dict[str, Any]:
             pass
         return abs(hash(nombre)) % 1_000_000
 
+    # Goleadores (solo si el partido terminó; si no, listas vacías)
+    if estado == "FT":
+        scorers_home = _parse_scorers(m.get("home_scorers"))
+        scorers_away = _parse_scorers(m.get("away_scorers"))
+    else:
+        scorers_home = scorers_away = []
+
     return {
         "fixture": {
             "id": fixture_id,
@@ -235,4 +278,5 @@ def _normalizar(m: Dict[str, Any]) -> Dict[str, Any]:
                      "elo": _elo(away_name)},
         },
         "goals": {"home": goles_local, "away": goles_visitante},
+        "scorers": {"home": scorers_home, "away": scorers_away},
     }

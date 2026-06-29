@@ -1,5 +1,5 @@
 package com.mundial.services;
-
+ 
 import com.mundial.models.Partido;
 import com.mundial.models.Prediccion;
 import org.slf4j.Logger;
@@ -9,12 +9,18 @@ import org.springframework.ai.chat.prompt.PromptTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
-
+ 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.HashMap;
 import java.util.Map;
-
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+ 
 /**
  * AnalisisMundialService — la capa de inteligencia del sistema.
  *
@@ -27,50 +33,68 @@ import java.util.Map;
  */
 @Service
 public class AnalisisMundialService {
-
+ 
     private static final Logger log = LoggerFactory.getLogger(AnalisisMundialService.class);
-
+ 
     private final ChatClient chatClient;
-
+ 
+    /** Segundos máximos de espera por el LLM antes de degradar. */
+    @Value("${ANALISIS_LLM_TIMEOUT_SEGUNDOS:25}")
+    private long timeoutSegundos;
+ 
+    /** Pool pequeño para ejecutar la llamada al LLM con límite de tiempo. */
+    private final ExecutorService ejecutor = Executors.newCachedThreadPool();
+ 
     @Value("classpath:/prompts/analisis-tactico.st")
     private Resource plantillaAnalisis;
-
+ 
     public AnalisisMundialService(ChatClient.Builder chatClientBuilder) {
         // El builder ya viene configurado con el proveedor activo (Ollama/Claude).
         this.chatClient = chatClientBuilder.build();
     }
-
+ 
     /**
      * Genera el análisis táctico de un partido inyectando sus datos estadísticos
-     * en el prompt. Si el LLM no está disponible, degrada con un análisis
-     * determinístico (nunca rompe la respuesta de la API).
+     * en el prompt. Si el LLM no está disponible O tarda más que el timeout,
+     * degrada con un análisis determinístico (nunca cuelga ni rompe la respuesta).
      */
     public String generarAnalisis(Partido partido) {
         Prediccion pred = partido.getPrediccion();
         if (pred == null) {
             return "Aún no hay predicción disponible para este partido.";
         }
-
+ 
         try {
             PromptTemplate template = new PromptTemplate(plantillaAnalisis);
             Map<String, Object> vars = construirVariables(partido, pred);
             String prompt = template.render(vars);
-
+ 
             log.info("Generando narrativa IA para partido #{} ({} vs {})",
                     partido.getId(), partido.getLocal().getNombre(),
                     partido.getVisitante().getNombre());
-
-            return chatClient.prompt()
+ 
+            // Llamada al LLM con límite de tiempo: si Ollama tarda demasiado
+            // (modelo local lento en CPU), se cancela y se degrada con elegancia.
+            Callable<String> tarea = () -> chatClient.prompt()
                     .user(prompt)
                     .call()
                     .content();
+            Future<String> futuro = ejecutor.submit(tarea);
+            try {
+                return futuro.get(timeoutSegundos, TimeUnit.SECONDS);
+            } catch (TimeoutException te) {
+                futuro.cancel(true);
+                log.warn("El LLM superó {}s sin responder. Degradando a análisis "
+                        + "determinístico.", timeoutSegundos);
+                return analisisDeterministico(partido, pred);
+            }
         } catch (Exception e) {
             log.warn("LLM no disponible ({}). Degradando a análisis determinístico.",
                     e.getMessage());
             return analisisDeterministico(partido, pred);
         }
     }
-
+ 
     // ------------------------------------------------------------------
     private Map<String, Object> construirVariables(Partido p, Prediccion pred) {
         Map<String, Object> v = new HashMap<>();
@@ -87,12 +111,12 @@ public class AnalisisMundialService {
         v.put("marcadorProbable", pred.getMarcadorProbable());
         return v;
     }
-
+ 
     private String pct(BigDecimal prob) {
         return prob.multiply(BigDecimal.valueOf(100))
                 .setScale(0, RoundingMode.HALF_UP) + "%";
     }
-
+ 
     /**
      * Análisis de respaldo sin IA: garantiza que la API siempre responde algo
      * útil aunque el LLM esté caído. Buena práctica de resiliencia (SRE).
@@ -103,7 +127,7 @@ public class AnalisisMundialService {
         BigDecimal pl = pred.getProbLocal();
         BigDecimal pv = pred.getProbVisitante();
         BigDecimal pe = pred.getProbEmpate();
-
+ 
         if (pl.compareTo(pv) >= 0 && pl.compareTo(pe) >= 0) {
             favorito = p.getLocal().getNombre();
             prob = pct(pl);
@@ -114,7 +138,7 @@ public class AnalisisMundialService {
             favorito = "el empate";
             prob = pct(pe);
         }
-
+ 
         return String.format(
                 "El modelo Elo+Poisson favorece a %s con %s de probabilidad. " +
                 "El marcador más probable es %s. Diferencia de ranking: %s vs %s puntos Elo.",

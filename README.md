@@ -29,9 +29,21 @@ honestas (acierto 1X2, marcador exacto, Brier score). El objetivo es que el sist
   probabilidades 1X2 y el marcador más probable.
 - **Autoevaluación transparente.** Acierto 1X2, marcador exacto y Brier score por
   partido, agregados en métricas globales.
+- **Tablas de grupos en vivo.** Posiciones reales de los 12 grupos, calculadas al
+  vuelo desde los partidos finalizados (PJ, G, E, P, diferencia de gol, puntos),
+  con las dos primeras de cada grupo marcadas como clasificadas.
+- **Estadísticas del torneo.** Tabla de goleadores (con unificación de variantes del
+  mismo nombre), valla menos vencida por selección, y datos destacados (goles totales,
+  promedio, mayor goleada, vallas invictas).
+- **Goleadores por partido.** Cada partido finalizado muestra quién marcó y en qué
+  minuto, separado por equipo, con autogoles identificados.
+- **Cuadro de eliminatorias (bracket).** Vista del cuadro completo de 16avos a la
+  final, con los equipos reales donde ya están definidos, las etiquetas de avance
+  ("Ganador M##") donde aún no, y las predicciones del modelo para los cruces
+  pendientes. Se completa solo conforme avanza el torneo.
 - **Capa de IA conmutable.** Narrativa táctica generada por LLM, con el proveedor
   seleccionable por variable de entorno y degradación a análisis determinístico si
-  el LLM no está disponible.
+  el LLM no está disponible o tarda más de un umbral configurable.
 - **Hora local del usuario.** Cada partido se convierte desde la hora de su sede
   (16 estadios en 4 husos horarios) a la zona horaria configurada.
 
@@ -48,7 +60,7 @@ honestas (acierto 1X2, marcador exacto, Brier score). El objetivo es que el sist
                                ▼
                       ┌──────────────────┐
                       │   PostgreSQL 16  │  equipos, partidos, predicciones,
-                      │   (Docker)       │  historial_elo + vista comparativa
+                      │   (Docker)       │  goles, historial_elo + vista comparativa
                       └────────┬─────────┘
                                │ lee
                                ▼
@@ -59,7 +71,8 @@ honestas (acierto 1X2, marcador exacto, Brier score). El objetivo es que el sist
                                │ sirve
                                ▼
                       Dashboard web (SPA vanilla)
-                      tarjetas 1X2 + predicción vs realidad
+                      tarjetas 1X2 · grupos · goleadores ·
+                      vallas · destacados · cuadro final
 ```
 
 ### Componentes
@@ -133,13 +146,16 @@ El proveedor se conmuta por variable de entorno, sin tocar código (perfiles de
 Spring en `application.yml`):
 
 ```
-LLM_PROVIDER=ollama   # local por defecto (Llama 3)
+LLM_PROVIDER=ollama   # local por defecto (llama3.2:1b)
 LLM_PROVIDER=claude   # producción (requiere ANTHROPIC_API_KEY)
 LLM_PROVIDER=gemini   # producción alternativa (requiere config GCP)
 ```
 
-Si el LLM no responde, el servicio **degrada** a un análisis determinístico basado
-en las cifras del modelo, en vez de romper la respuesta.
+La llamada al LLM tiene un **timeout configurable** (`ANALISIS_LLM_TIMEOUT_SEGUNDOS`):
+si el modelo no responde a tiempo —algo frecuente con modelos locales en CPU— el
+servicio **degrada** a un análisis determinístico basado en las cifras del modelo,
+en vez de bloquear la respuesta. El análisis táctico solo se ofrece para partidos
+por jugar, donde una predicción aporta valor.
 
 ---
 
@@ -150,6 +166,12 @@ en las cifras del modelo, en vez de romper la respuesta.
 | GET | `/api/predicciones` | Todos los partidos con su predicción |
 | GET | `/api/predicciones/estado/{estado}` | Filtra por PROGRAMADO \| FINALIZADO \| EN_VIVO |
 | GET | `/api/predicciones/{id}/analisis` | Narrativa táctica IA de un partido |
+| GET | `/api/predicciones/{id}/goles` | Goleadores de un partido (jugador, minuto, equipo) |
+| GET | `/api/grupos` | Tablas de posiciones de los 12 grupos |
+| GET | `/api/goleadores` | Tabla de goleadores del torneo |
+| GET | `/api/vallas` | Valla menos vencida por selección |
+| GET | `/api/destacados` | Estadísticas destacadas del torneo |
+| GET | `/api/bracket` | Cuadro de eliminatorias (16avos → final) |
 | GET | `/api/ranking` | Ranking Elo de selecciones |
 | GET | `/api/metricas` | Precisión global del modelo |
 | GET | `/actuator/health` | Health check (para OCI/Docker) |
@@ -178,7 +200,7 @@ docker compose --env-file .env -f infra/docker-compose.yml run --rm data-engine
 # 4. Backend (API + dashboard en :8080)
 cd spring-ai-backend
 mvn spring-boot:run \
-  "-Dspring-boot.run.jvmArguments=-Dspring.datasource.url=jdbc:postgresql://localhost:5432/mundial -Dspring.datasource.username=mundial -Dspring.datasource.password=mundial2026segura"
+  "-Dspring-boot.run.jvmArguments=-Dspring.datasource.url=jdbc:postgresql://localhost:5432/mundial -Dspring.datasource.username=mundial -Dspring.datasource.password=TU_PASSWORD"
 
 # 5. Abrir el dashboard
 #    http://localhost:8080
@@ -190,22 +212,40 @@ mvn spring-boot:run \
 > ```
 > y usar `dc up -d db`, `dc run --rm data-engine`, etc.
 
-### Actualización diaria
+### Narrativa IA en local (opcional)
 
-Durante el torneo, basta con re-ejecutar el pipeline (baja resultados nuevos,
-recalibra Elo, re-predice) y reiniciar el backend:
+Para la capa de IA en local hace falta [Ollama](https://ollama.com) con un modelo
+descargado. El proyecto usa por defecto `llama3.2:1b` (rápido en CPU):
+
+```bash
+ollama pull llama3.2:1b
+```
+
+El modelo se configura con `OLLAMA_MODEL` en el `.env` o en `application.yml`. Un
+modelo pequeño prioriza la velocidad; para narrativa de mayor calidad, usar el perfil
+`claude` o `gemini` en producción.
+
+### Actualización durante el torneo
+
+Basta con re-ejecutar el pipeline (baja resultados nuevos, recalibra Elo, re-predice,
+captura goleadores y completa el cuadro de eliminatorias conforme se definen) y
+reiniciar el backend:
 
 ```bash
 dc run --rm data-engine        # sin --build si no cambió el código Python
 # reiniciar el backend para refrescar el dashboard
 ```
 
+> **Importante:** no usar `dc down -v` salvo para resetear la base desde cero
+> (ese comando borra el volumen de datos). Para la actualización diaria alcanza con
+> `dc run --rm data-engine`.
+
 ### Desarrollo del motor Python sin Docker
 
 ```bash
 cd data-engine
 pip install -r requirements.txt
-python scripts/elo_engine.py        # self-test del modelo
+python scripts/elo_engine.py         # self-test del modelo
 python scripts/pipeline_diario.py    # pipeline completo
 ```
 
@@ -215,15 +255,22 @@ python scripts/pipeline_diario.py    # pipeline completo
 
 [worldcup26.ir](https://worldcup26.ir) expone los partidos del Mundial 2026 vía
 `GET /get/games` (sin API key), con resultados en tiempo real, estado de partido,
-hora local de sede y `stadium_id`. El endpoint `GET /get/stadiums` mapea cada
-`stadium_id` a su ciudad, lo que permite convertir la hora de cada partido a la zona
-horaria del usuario.
+hora local de sede, `stadium_id` y los goleadores de cada partido. El endpoint
+`GET /get/stadiums` mapea cada `stadium_id` a su ciudad, lo que permite convertir la
+hora de cada partido a la zona horaria del usuario.
 
 `api_client.py` normaliza esa respuesta a un contrato estable
-(`{fixture, league, teams, goals}`), de modo que cambiar de fuente de datos en el
-futuro solo requiere reescribir ese único módulo. Los cruces de eliminatoria aún sin
-definir (placeholders tipo "Winner Group A") se filtran automáticamente y entran solos
-cuando la fuente publica los equipos clasificados.
+(`{fixture, league, teams, goals, scorers}`), de modo que cambiar de fuente de datos
+en el futuro solo requiere reescribir ese único módulo. Los cruces de eliminatoria
+aún sin definir (placeholders tipo "Winner Group A") se filtran automáticamente y
+entran solos cuando la fuente publica los equipos clasificados.
+
+> **Nota sobre la fuente.** worldcup26.ir es un sitio pequeño y su disponibilidad es
+> intermitente (a veces falla la conexión TLS y hay que reintentar). El cliente
+> reintenta con backoff; en un despliegue con cron, los ciclos que fallan se
+> recuperan en la siguiente corrida. Además, la transliteración de algunos nombres de
+> jugadores no siempre es precisa en la fuente: los totales de goles son correctos,
+> pero algún nombre puede verse distinto al habitual.
 
 ---
 
@@ -234,7 +281,7 @@ mundial-ai-predictor/
 ├── data-engine/                  # Motor Python (Elo, Poisson, ETL)
 │   ├── scripts/
 │   │   ├── elo_engine.py         # modelo matemático + ratings Elo + self-test
-│   │   ├── api_client.py         # cliente worldcup26.ir + conversión horaria
+│   │   ├── api_client.py         # cliente worldcup26.ir + conversión horaria + scorers
 │   │   ├── db.py                 # capa de acceso a datos (psycopg3)
 │   │   └── pipeline_diario.py    # orquestador ETL
 │   ├── requirements.txt
@@ -243,10 +290,10 @@ mundial-ai-predictor/
 │   ├── src/main/java/com/mundial/
 │   │   ├── config/               # LlmConfig (conmutador de proveedor)
 │   │   ├── controllers/          # PrediccionController
-│   │   ├── models/               # entidades JPA
+│   │   ├── models/               # entidades JPA (Equipo, Partido, Prediccion, Gol)
 │   │   ├── repositories/         # Spring Data JPA
 │   │   ├── services/             # AnalisisMundialService + PrediccionService
-│   │   └── dto/
+│   │   └── dto/                  # DTOs de respuesta de la API
 │   ├── src/main/resources/
 │   │   ├── application.yml        # datasource + perfiles LLM
 │   │   ├── prompts/               # plantilla de narrativa táctica
@@ -275,7 +322,15 @@ mundial-ai-predictor/
   congela; la evaluación posterior nunca la reescribe. Esto garantiza que la métrica
   de precisión sea honesta.
 - **Resiliencia sobre vistosidad.** La capa de IA degrada con elegancia: si el LLM
-  cae, el usuario sigue recibiendo un análisis útil derivado del modelo.
+  cae o tarda demasiado, el usuario sigue recibiendo un análisis útil derivado del
+  modelo.
+- **Unificación de goleadores en consulta.** La fuente escribe un mismo jugador de
+  varias formas ("Vinícius Júnior" / "V. Júnior"). La tabla de goleadores los agrupa
+  por apellido y selección al consultar, sin alterar los datos crudos guardados.
+- **El cuadro de eliminatorias se arma con estructura fija.** Las conexiones del
+  bracket (qué partido alimenta a cuál) son parte del formato oficial del torneo y no
+  cambian; los equipos se rellenan desde la base conforme se definen. Esto evita
+  depender de que la fuente resuelva los cruces y hace el cuadro robusto.
 
 ---
 
@@ -284,8 +339,6 @@ mundial-ai-predictor/
 - [ ] Despliegue a OCI con cron diario (guía en `docs/DESPLIEGUE_OCI.md`)
 - [ ] Acumular la muestra del torneo y comparar la precisión contra las cuotas de
       cierre del mercado como línea base
-- [ ] Endpoint y vista para la fase eliminatoria (entra automáticamente al
-      definirse los cruces)
 
 ---
 

@@ -2,10 +2,10 @@
 --  MUNDIAL AI PREDICTOR — Esquema de Base de Datos
 --  PostgreSQL 16
 -- ============================================================
-
+ 
 -- Extensión opcional para RAG futuro (vectores). No falla si no está disponible.
 -- CREATE EXTENSION IF NOT EXISTS vector;
-
+ 
 -- ------------------------------------------------------------
 --  EQUIPOS / SELECCIONES
 -- ------------------------------------------------------------
@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS equipos (
     creado_en       TIMESTAMPTZ NOT NULL DEFAULT now(),
     actualizado_en  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
+ 
 -- ------------------------------------------------------------
 --  PARTIDOS
 -- ------------------------------------------------------------
@@ -44,10 +44,10 @@ CREATE TABLE IF NOT EXISTS partidos (
     actualizado_en      TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT chk_equipos_distintos CHECK (equipo_local_id <> equipo_visitante_id)
 );
-
+ 
 CREATE INDEX IF NOT EXISTS idx_partidos_fecha   ON partidos(fecha);
 CREATE INDEX IF NOT EXISTS idx_partidos_estado  ON partidos(estado);
-
+ 
 -- ------------------------------------------------------------
 --  PREDICCIONES  (una por partido; la "foto" antes del pitido inicial)
 -- ------------------------------------------------------------
@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS predicciones (
     creado_en           TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE(partido_id)
 );
-
+ 
 -- ------------------------------------------------------------
 --  HISTORIAL ELO  (auditoría: cómo evoluciona cada selección)
 -- ------------------------------------------------------------
@@ -88,9 +88,9 @@ CREATE TABLE IF NOT EXISTS historial_elo (
     delta           NUMERIC(7,2) NOT NULL,
     fecha           TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
+ 
 CREATE INDEX IF NOT EXISTS idx_historial_equipo ON historial_elo(equipo_id);
-
+ 
 -- ------------------------------------------------------------
 --  VISTA: panel comparativo predicción vs realidad
 -- ------------------------------------------------------------
@@ -118,3 +118,22 @@ JOIN equipos el ON el.id = p.equipo_local_id
 JOIN equipos ev ON ev.id = p.equipo_visitante_id
 LEFT JOIN predicciones pr ON pr.partido_id = p.id
 ORDER BY p.fecha;
+ 
+-- ------------------------------------------------------------
+--  GOLES  (un registro por gol anotado; alimenta tabla de goleadores)
+--  Se llena desde los 'scorers' de la fuente de datos.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS goles (
+    id              SERIAL PRIMARY KEY,
+    partido_id      INTEGER NOT NULL REFERENCES partidos(id) ON DELETE CASCADE,
+    equipo_id       INTEGER NOT NULL REFERENCES equipos(id),
+    jugador         VARCHAR(100) NOT NULL,
+    minuto          VARCHAR(12),                -- "67'", "90'+5'"
+    en_contra       BOOLEAN NOT NULL DEFAULT FALSE,  -- autogol: no cuenta al goleador
+    creado_en       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- evita duplicar el mismo gol al re-correr el pipeline (idempotencia)
+    UNIQUE(partido_id, equipo_id, jugador, minuto)
+);
+ 
+CREATE INDEX IF NOT EXISTS idx_goles_jugador ON goles(jugador);
+CREATE INDEX IF NOT EXISTS idx_goles_partido ON goles(partido_id);
